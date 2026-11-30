@@ -557,7 +557,7 @@ test.describe('gameplay scenarios', () => {
     // Observe -> Follow -> Become from the autopilot's current subject
     await page.keyboard.press('KeyV');
     await expect.poll(() => g(page, (G) => G.mode), { timeout: 8000 }).toBe('curiosity');
-    await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 8000 }).toMatch(/^(animal|event|scenic):/);
+    await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 8000 }).toMatch(/^(animal|event|group|scenic):/);
     await g(page, (G) => { // point the director at an adult deer so "Become" is offered (QA fixture via the public focus API)
       const d = G.sim.animals.find((a: any) => a.sp === 0 && a.age > 70); // eslint-disable-line @typescript-eslint/no-explicit-any
       (G as any).curiosity.focus(d.id); // eslint-disable-line @typescript-eslint/no-explicit-any
