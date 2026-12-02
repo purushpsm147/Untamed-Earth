@@ -507,17 +507,21 @@ test.describe('gameplay scenarios', () => {
     await expect(page.locator('#cuCaption')).toBeVisible();
     await expect(page.locator('#cuFact')).toContainText('Simulated:');
     // comfort: sample the camera every 100 ms; no teleports, bounded speed, never underground
+    // A distant subject is reached by a documentary cut (fade to black, relocate, fade in): a jump is allowed only in a
+    // sample interval in which the director relocated on black; every other step obeys the comfort cap.
     let maxStep = 0;
     let prev = await g(page, (G) => G.debugCamera());
+    let prevCuts = (await g(page, (G) => G.debugCuriosity())).relocations;
     let total = 0;
     for (let i = 0; i < 60; i++) {
       await page.waitForTimeout(100);
-      const c = await g(page, (G) => G.debugCamera());
+      const [c, cu] = await g(page, (G) => [G.debugCamera(), G.debugCuriosity()] as const);
       const d = Math.hypot(c.x - prev.x, c.y - prev.y, c.z - prev.z);
-      maxStep = Math.max(maxStep, d);
+      if (cu.relocations === prevCuts || d < 25) maxStep = Math.max(maxStep, d);
       total += d;
       expect(c.y).toBeGreaterThanOrEqual(c.ground + 1.2);
       prev = c;
+      prevCuts = cu.relocations;
     }
     expect(total).toBeGreaterThan(1); // it does go somewhere
     expect(maxStep).toBeLessThan(25); // < 55 m/s cap with generous slack for slow frames
@@ -553,7 +557,7 @@ test.describe('gameplay scenarios', () => {
     // Observe -> Follow -> Become from the autopilot's current subject
     await page.keyboard.press('KeyV');
     await expect.poll(() => g(page, (G) => G.mode), { timeout: 8000 }).toBe('curiosity');
-    await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 8000 }).toMatch(/^(animal|event|scenic):/);
+    await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 8000 }).toMatch(/^(animal|event|group|scenic):/);
     await g(page, (G) => { // point the director at an adult deer so "Become" is offered (QA fixture via the public focus API)
       const d = G.sim.animals.find((a: any) => a.sp === 0 && a.age > 70); // eslint-disable-line @typescript-eslint/no-explicit-any
       (G as any).curiosity.focus(d.id); // eslint-disable-line @typescript-eslint/no-explicit-any
