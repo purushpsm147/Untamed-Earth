@@ -33,5 +33,7 @@ export default defineConfig({
     { name: 'audio', testMatch: 'tests/e2e/audio-lab.spec.ts', use: { launchOptions: { args: [...gl.args, '--autoplay-policy=user-gesture-required'] } } },
     // opt-in: renders the review recordings to test-artifacts/audio (npm run audio:render)
     { name: 'audio-render', testMatch: 'tests/e2e/audio-render.spec.ts', timeout: 900_000 },
+    // VIS-01 riverbank slice evidence: lifecycle, A/B capture matrix, opt-in videos (not in npm run test:e2e)
+    { name: 'riverbank-slice', testMatch: 'tests/e2e/riverbank-slice.spec.ts' },
   ],
 });
