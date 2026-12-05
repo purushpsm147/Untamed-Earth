@@ -20,6 +20,8 @@ if (profiling) glCounts = (await import('./profile/glCounter')).installGlCounter
 const canvas = $<HTMLCanvasElement>('view');
 const input = new Input(canvas, $('stick'));
 const audio = new AudioEngine();
+// ?audiolab=1: ecological soundscape lab (AUD-01, experimental). Lazy chunk; shares the one AudioEngine/AudioContext.
+if (params.has('audiolab')) void import('./lab/audio/AudioLab').then((m) => m.mountAudioLab(audio));
 /** ?slice=riverbank: VIS-01 naturalism experiment (lazy-loaded; no code on the default path). */
 if (params.get('slice') === 'riverbank') void import('./experiments/riverbank/RiverbankSlice').then((m) => m.startRiverbankSlice(canvas, params));
 else if (params.get('slice') === 'studio') void import('./experiments/riverbank/ChitalStudio').then((m) => m.startChitalStudio(canvas, params));
