@@ -114,17 +114,48 @@ test.describe('Living Valley V1 experience', () => {
     expect(Math.hypot(b.x - a.x, b.z - a.z)).toBeGreaterThan(0); // still coasting just after release
     expect(Math.hypot(d.x - c.x, d.z - c.z)).toBeLessThan(0.01); // and settled
     // double-click a deer where it is drawn: selects and follows
-    expect(await g(page, (G) => G.debugFollow('chital', 7))).toBe(true);
-    await page.waitForTimeout(800);
-    const id = await g(page, (G) => G.selected);
-    await g(page, (G) => { G.following = false; });
-    await page.waitForTimeout(300);
-    const at = await page.evaluate((id) => {
+    // Readiness is counted in completed render updates, not wall time or RAF callbacks: on slow software frames a fixed
+    // wait may span a single orbit frame, and frames() also counts callbacks that the pacer skips before rendering.
+    // AnimalView.frame (existing, read-only here) advances once per Engine.frame, in the same synchronous callback as
+    // updateCamera and renderer.render, so a sample is only "new" when that counter has moved.
+    const followed = await g(page, (G) => ({ ok: G.debugFollow('chital', 7), id: G.selected, frame: G.engine.animals.frame as number }));
+    expect(followed.ok).toBe(true);
+    const id = followed.id;
+    // Where the target is drawn after the latest completed update; never throws while the deer has no rendered position.
+    const aim = (id: number) => page.evaluate((id) => {
       const G = (window as any).__untamed; // eslint-disable-line @typescript-eslint/no-explicit-any
-      const v = G.engine.animals.pos.get(id).clone().project(G.engine.camera);
+      const A = G.engine.animals;
+      const cam = G.engine.camera;
+      const pose = [...cam.position.toArray(), ...cam.quaternion.toArray()] as number[];
+      const p = A.pos.get(id);
+      if (!p) return { frame: A.frame as number, pose, ok: false as const, x: 0, y: 0, nx: NaN, ny: NaN, nz: NaN, drawn: false, top: false };
+      const v = p.clone().project(cam);
       const r = G.engine.canvas.getBoundingClientRect();
-      return { x: r.left + ((v.x + 1) / 2) * r.width, y: r.top + ((1 - v.y) / 2) * r.height };
+      const x = r.left + ((v.x + 1) / 2) * r.width;
+      const y = r.top + ((1 - v.y) / 2) * r.height;
+      return { frame: A.frame as number, pose, ok: true as const, x, y, nx: v.x, ny: v.y, nz: v.z, drawn: A.debugPose(id) !== null, top: document.elementFromPoint(x, y) === G.engine.canvas };
     }, id);
+    type Aim = Awaited<ReturnType<typeof aim>>;
+    const onCanvas = (a: Aim) => a.ok && a.drawn && a.top && Math.abs(a.nx) < 0.8 && Math.abs(a.ny) < 0.8 && a.nz > -1 && a.nz < 1;
+    // ADDED readiness wait (20 s, separate from the unchanged assertion deadlines below): at least two completed updates
+    // since debugFollow, then two distinct sampled updates (not necessarily adjacent), both with the deer drawn on the
+    // canvas and with the same camera pose. A sample that is not on the canvas is discarded and the pair starts again.
+    let prev: Aim | null = null;
+    await expect.poll(async () => {
+      const cur = await aim(id);
+      if (cur.frame < followed.frame + 2) return false;
+      if (prev && cur.frame === prev.frame) return false; // same completed update: not a new sample
+      if (!onCanvas(cur)) { prev = null; return false; } // invalid sample: reset, never pair with it
+      const settled = prev !== null && onCanvas(prev) && cur.pose.every((c, i) => Math.abs(c - prev!.pose[i]!) < 1e-4);
+      prev = cur; // compared above, before this assignment
+      return settled;
+    }, { message: 'orbit camera did not settle on the followed deer', timeout: 20_000 }).toBe(true);
+    // Hand the camera back, with the baseline captured in the same evaluate. ADDED readiness wait (20 s): one completed
+    // update after the release, so the sample below reflects the released camera rather than the last orbit frame.
+    const released = await g(page, (G) => { G.following = false; return G.engine.animals.frame as number; });
+    await expect.poll(async () => (await aim(id)).frame, { message: 'no render update after unfollow', timeout: 20_000 }).toBeGreaterThan(released);
+    const at = await aim(id);
+    expect(onCanvas(at), `double-click target not on canvas after unfollow: ${JSON.stringify(at)}`).toBe(true);
     await page.mouse.dblclick(at.x, at.y);
     await expect.poll(() => g(page, (G) => G.following), { timeout: 10_000 }).toBe(true);
     expect(await g(page, (G) => G.selected)).toBe(id);
