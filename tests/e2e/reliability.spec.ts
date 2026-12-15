@@ -194,11 +194,16 @@ test.describe('reliability: lifecycle and streaming (software-rendered Chromium)
     expect(up.pixelRatio).toBeCloseTo(1, 5);
     // a slowdown rendering settings cannot fix (constant 80 ms frames): the probe is measured, undone on the real
     // renderer, and quality is kept
-    const cpu = await g(page, (G) => G.engine.debugFeed(80, 20, 'constant'));
+    // the CPU-phase verdict is asserted on this phase's own evidence: real frames before the first debugFeed can
+    // legitimately open and resolve a trial on slow hosts (LV1-04A/A0), so the cumulative stats are not phase-local
+    const { before, cpu } = await g(page, (G) => { const before = G.engine.governor.stats; return { before, cpu: G.engine.debugFeed(80, 20, 'constant') }; });
+    expect(before.holdS, `CPU phase started inside a rollback hold: ${JSON.stringify(before)}`).toBe(0);
+    expect(before.trials, `CPU phase started with a trial still open: ${JSON.stringify(before)}`).toBe(before.helped + before.rolledBack);
     expect(cpu.changes).toEqual(['resolution:medium@0.9', 'resolution:medium@1']);
     expect(cpu).toMatchObject({ quality: 'medium', scale: 1, viewDist: 700, shadows: true });
     expect(cpu.pixelRatio).toBeCloseTo(1, 5);
-    expect(cpu.stats).toMatchObject({ trials: 1, helped: 0, rolledBack: 1 });
+    expect({ trials: cpu.stats.trials - before.trials, helped: cpu.stats.helped - before.helped, rolledBack: cpu.stats.rolledBack - before.rolledBack },
+      `CPU-phase delta; before=${JSON.stringify(before)}`).toEqual({ trials: 1, helped: 0, rolledBack: 1 });
     expect(cpu.stats.last.verdict).toBe('no-help-rolled-back');
     // sustained render-bound overload (frame time follows resolution and preset): resolution first, then the preset;
     // shadows and draw distance go with the preset. 160 ms is clearly worse than the held reference, so the hold lifts
