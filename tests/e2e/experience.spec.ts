@@ -54,31 +54,96 @@ test.describe('Living Valley V1 experience', () => {
     await page.click('#btnNew');
     await expect(page.locator('#hud')).toBeVisible({ timeout: 180_000 });
     const hash0 = await g(page, (G) => G.sim.tick as number);
-    await page.keyboard.press('KeyV');
-    await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 10_000 }).not.toBeNull();
-    let prev = await g(page, (G) => G.debugCamera());
-    let rel = (await g(page, (G) => G.debugCuriosity())).relocations;
-    const relStart = rel;
-    let sawFade = false;
-    let bigSteps = 0;
-    for (let i = 0; i < 80; i++) {
-      await page.waitForTimeout(100);
-      const [c, cu, op, capShown] = await g(page, (G) => [G.debugCamera(), G.debugCuriosity(), Number(document.getElementById('fade')!.style.opacity || 0), !document.getElementById('cuCaption')!.classList.contains('hidden')] as const);
-      const d = Math.hypot(c.x - prev.x, c.z - prev.z);
-      if (op > 0.9) sawFade = true;
-      if (d > 25) {
-        bigSteps++;
-        expect(cu.relocations, 'a jump happened without a cut').toBeGreaterThan(rel);
+    // Per-update camera observer (LV1-04A/D2). Installed BEFORE Curiosity starts; its baseline and every later
+    // observation are each one synchronous read of camera, game time, rendered-frame counter, relocation counter,
+    // overlay opacity and mode, so each observed pair spans the game updates between two animation frames.
+    // Every sample (baseline included) must be valid: finite numbers, integer non-negative frame/relocation counters,
+    // opacity in [0, 1]. For every pair once Curiosity is running:
+    //  - frame counter, game time and relocations never decrease; at most ONE game update between observations (a gap
+    //    is a failure, never skipped); no update => no game time, no movement, no relocation; one update <= 0.25 s
+    //  - no relocation in the update => horizontal step <= the director's own cap 55 m/s x game time advanced
+    //    (Game.ts advances time and the camera with the same clamped dt; clamping and the building rule only shorten)
+    //  - a relocation => exactly one, with the black overlay up (>= 0.99) in that same update
+    //  - once running, Curiosity must stay running until the observer is stopped, so no pair goes unchecked
+    // Scope, stated explicitly: the hand-over pair (last observer-mode sample -> first Curiosity sample) is not
+    // movement-checked, because Curiosity starts from the current camera pose; coverage starts at the first pair whose
+    // two samples are both in Curiosity. Only post-update states are observed: a pose written and overwritten within a
+    // single update is not visible here, and no claim is made about intra-update transient poses.
+    await page.evaluate(() => {
+      const G = (window as any).__untamed; // eslint-disable-line @typescript-eslint/no-explicit-any
+      if (G.frozenTime !== null) throw new Error('observer needs live game time (debugFreeze is active)');
+      const snap = () => { const c = G.debugCamera(); return { x: c.x as number, z: c.z as number, t: G.time as number, f: G.engine.animals.frame as number, rel: G.debugCuriosity().relocations as number, op: Number(document.getElementById('fade')!.style.opacity || 0), mode: G.mode as string }; };
+      const o = { errors: [] as string[], errorCount: 0, checked: 0, advances: 0, cuts: 0, sawFade: false, started: false, first: null as null | { f: number; rel: number }, last: null as null | { f: number; rel: number }, maxRatio: 0, raf: 0, stopped: false };
+      const err = (m: string): void => { o.errorCount++; if (o.errors.length < 20) o.errors.push(m); };
+      const validate = (s: ReturnType<typeof snap>, where: string): void => {
+        if ([s.t, s.x, s.z, s.op].some((v) => !Number.isFinite(v))) err(`${where}: non-finite sample ${JSON.stringify(s)}`);
+        if (!Number.isInteger(s.f) || s.f < 0 || !Number.isInteger(s.rel) || s.rel < 0) err(`${where}: invalid counters ${JSON.stringify(s)}`);
+        if (s.op < 0 || s.op > 1) err(`${where}: overlay opacity out of range ${JSON.stringify(s)}`);
+      };
+      let prev = snap();
+      validate(prev, 'baseline');
+      const check = (cur: ReturnType<typeof snap>): void => {
+        const at = `frame ${prev.f}->${cur.f}`;
+        validate(cur, at);
+        const dF = cur.f - prev.f, dT = cur.t - prev.t, dR = cur.rel - prev.rel, d = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+        if (dF < 0 || dT < 0 || dR < 0) err(`${at}: counter or time went backwards (dF ${dF}, dT ${dT}, dR ${dR})`);
+        if (o.started && cur.mode !== 'curiosity') err(`${at}: Curiosity stopped during the observed window (mode ${cur.mode})`);
+        if (prev.mode === 'curiosity' && cur.mode === 'curiosity') {
+          if (!o.started) { o.started = true; o.first = { f: prev.f, rel: prev.rel }; if (prev.op > 0.9) o.sawFade = true; }
+          o.checked++;
+          if (dF === 1) o.advances++;
+          if (cur.op > 0.9) o.sawFade = true;
+          if (dF > 1) err(`${at}: observation gap of ${dF} updates`);
+          else if (dF === 0 && (dT !== 0 || d > 1e-6 || dR !== 0)) err(`${at}: change without a game update (dT ${dT}, d ${d.toFixed(3)}, dR ${dR})`);
+          else if (dF === 1 && dT > 0.25 + 1e-9) err(`${at}: one update advanced ${dT.toFixed(3)} s (> 0.25 s clamp)`);
+          if (dR === 0) {
+            if (dT > 0) o.maxRatio = Math.max(o.maxRatio, d / (55 * dT));
+            if (d > 55 * dT + 0.01) err(`${at}: camera moved ${d.toFixed(2)} m without a cut (cap ${(55 * dT).toFixed(2)} m for ${dT.toFixed(3)} s)`);
+          } else {
+            o.cuts++;
+            if (dR !== 1) err(`${at}: ${dR} relocations in one update`);
+            if (cur.op < 0.99) err(`${at}: relocation (${d.toFixed(1)} m) while the overlay was at ${cur.op}`);
+          }
+        }
+        if (o.started) o.last = { f: cur.f, rel: cur.rel };
+        prev = cur;
+      };
+      const tick = (): void => { if (o.stopped) return; check(snap()); o.raf = requestAnimationFrame(tick); };
+      (window as any).__cuObs = { o, stop: () => { if (o.stopped) return; check(snap()); o.stopped = true; cancelAnimationFrame(o.raf); } }; // eslint-disable-line @typescript-eslint/no-explicit-any
+      o.raf = requestAnimationFrame(tick);
+    });
+    try {
+      await page.keyboard.press('KeyV');
+      await expect.poll(() => g(page, (G) => G.debugCuriosity().key), { timeout: 10_000 }).not.toBeNull();
+      // the observer records the first Curiosity update only once it has a pair of them: wait for that, not just the subject
+      await expect.poll(() => page.evaluate(() => (window as any).__cuObs.o.started as boolean), { timeout: 10_000 }).toBe(true); // eslint-disable-line @typescript-eslint/no-explicit-any
+      const loopStart = await g(page, (G) => G.engine.animals.frame as number);
+      let sampledFade = false;
+      for (let i = 0; i < 80; i++) {
+        await page.waitForTimeout(100);
+        const [c, op, capShown] = await g(page, (G) => [G.debugCamera(), Number(document.getElementById('fade')!.style.opacity || 0), !document.getElementById('cuCaption')!.classList.contains('hidden')] as const);
+        if (op > 0.9) sampledFade = true;
+        if (op > 0.99) expect(capShown, 'a caption was shown over a black frame').toBe(false); // captions wait for the new picture
+        expect(c.y).toBeGreaterThanOrEqual(c.ground + 1.2);
       }
-      if (op > 0.99) expect(capShown, 'a caption was shown over a black frame').toBe(false); // captions wait for the new picture
-      expect(c.y).toBeGreaterThanOrEqual(c.ground + 1.2);
-      prev = c;
-      rel = cu.relocations;
+      // stop and read in one evaluate: the final observation is checked synchronously, so the window ends here
+      const obs = await page.evaluate(() => { const w = (window as any).__cuObs; w.stop(); return { ...w.o, now: (window as any).__untamed.engine.animals.frame as number }; }); // eslint-disable-line @typescript-eslint/no-explicit-any
+      const cu = await g(page, (G) => G.debugCuriosity());
+      test.info().annotations.push({ type: 'curiosity', description: JSON.stringify({ ...cu, sampledFade, observedFade: obs.sawFade, checked: obs.checked, advances: obs.advances, cuts: obs.cuts, maxRatio: obs.maxRatio }) });
+      expect(obs.errors, `per-update camera invariant (${obs.errorCount} errors, first 20 shown)`).toEqual([]);
+      // coverage: observation began before the sampling loop, ended at the stop frame, every update in between checked,
+      // and the game actually advanced inside the window (not only pacer-skipped frames)
+      expect(obs.first!.f).toBeLessThanOrEqual(loopStart);
+      expect(obs.last!.f).toBe(obs.now);
+      expect(obs.checked).toBeGreaterThanOrEqual(obs.last!.f - obs.first!.f);
+      expect(obs.advances, 'game updates inside the observed window').toBeGreaterThan(0);
+      expect(obs.last!.rel - obs.first!.rel, 'every relocation was seen by the observer').toBe(obs.cuts);
+      // a relocation inside the observed window must have been covered by the black overlay (observer's own evidence,
+      // relocation count from the atomic stop snapshot)
+      if (obs.last!.rel > obs.first!.rel) expect(obs.sawFade, 'a relocation without the overlay being seen').toBe(true);
+    } finally {
+      await page.evaluate(() => (window as any).__cuObs?.stop()).catch(() => undefined); // eslint-disable-line @typescript-eslint/no-explicit-any
     }
-    const cu = await g(page, (G) => G.debugCuriosity());
-    test.info().annotations.push({ type: 'curiosity', description: JSON.stringify({ ...cu, bigSteps, sawFade }) });
-    // a relocation observed during sampling must have been covered by the black overlay
-    if (cu.relocations > relStart) expect(sawFade).toBe(true);
     // captions: a named subject, a "Simulated:" fact and a reason, all present
     await expect(page.locator('#cuCaption')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('#cuFact')).toContainText('Simulated:');
